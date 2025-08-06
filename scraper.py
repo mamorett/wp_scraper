@@ -11,6 +11,46 @@ from urllib.parse import urljoin, urlparse
 import html2text
 import requests
 
+
+def get_existing_urls(output_dir):
+    """Get URLs from existing markdown files"""
+    existing_urls = set()
+    
+    if not os.path.exists(output_dir):
+        return existing_urls
+    
+    for filename in os.listdir(output_dir):
+        if filename.endswith('.md'):
+            filepath = os.path.join(output_dir, filename)
+            try:
+                with open(filepath, 'r', encoding='utf-8') as f:
+                    content = f.read()
+                    # Extract URL from the **Source URL:** line
+                    match = re.search(r'\*\*Source URL:\*\* (.+)', content)
+                    if match:
+                        existing_urls.add(match.group(1).strip())
+            except:
+                continue
+    
+    return existing_urls
+
+def filter_new_urls(post_links, existing_urls):
+    """Filter out URLs that already exist"""
+    if not existing_urls:
+        return post_links
+    
+    new_links = []
+    for url in post_links:
+        if url not in existing_urls:
+            new_links.append(url)
+    
+    skipped = len(post_links) - len(new_links)
+    if skipped > 0:
+        print(f"♻️  Skipping {skipped} posts that already exist")
+    
+    return new_links
+
+
 def setup_driver(headless=False):
     """Setup Chrome driver with options"""
     chrome_options = Options()
@@ -128,9 +168,13 @@ def is_valid_internal_url(url, target_url):
 def scroll_to_load_all_posts(driver, base_url, test_mode=False, max_scrolls=None):
     """Scroll through infinite scroll site to load all posts"""
     if test_mode:
-        print("🧪 TEST MODE: Loading minimal posts for testing...")
+        print("🧪 LIMITED MODE: Loading minimal posts...")
+        actual_max_scrolls = 3  # Only 3 scrolls when max_posts is set
     else:
         print("📜 Starting to scroll and load all posts...")
+        actual_max_scrolls = max_scrolls if max_scrolls is not None else 999999
+    
+    print(f"📜 Max scrolls set to: {actual_max_scrolls}")
     
     driver.get(base_url)
     time.sleep(3)
@@ -138,14 +182,10 @@ def scroll_to_load_all_posts(driver, base_url, test_mode=False, max_scrolls=None
     last_height = driver.execute_script("return document.body.scrollHeight")
     posts_loaded = 0
     scroll_attempts = 0
-    default_max_scrolls = 3 if test_mode else float('inf')
-    max_scrolls = max_scrolls or default_max_scrolls
     
-    while True:
-        if scroll_attempts >= max_scrolls:
-            print(f"📜 Reached maximum scroll limit ({max_scrolls})")
-            break
-            
+    while scroll_attempts < actual_max_scrolls:
+        print(f"📜 Scroll attempt {scroll_attempts + 1}/{actual_max_scrolls}")
+        
         driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
         time.sleep(2 if test_mode else 3)
         
@@ -155,10 +195,6 @@ def scroll_to_load_all_posts(driver, base_url, test_mode=False, max_scrolls=None
         if current_posts > posts_loaded:
             print(f"📊 Loaded {current_posts} posts...")
             posts_loaded = current_posts
-            
-            if test_mode and current_posts >= 10:
-                print("🧪 Test mode: Found enough posts for testing")
-                break
         
         new_height = driver.execute_script("return document.body.scrollHeight")
         
@@ -168,6 +204,9 @@ def scroll_to_load_all_posts(driver, base_url, test_mode=False, max_scrolls=None
         
         last_height = new_height
         scroll_attempts += 1
+    
+    if scroll_attempts >= actual_max_scrolls:
+        print(f"📜 FORCED STOP: Reached maximum scroll limit ({actual_max_scrolls})")
     
     print(f"✅ Finished loading. Total posts found: {posts_loaded}")
     return posts_loaded
@@ -461,7 +500,7 @@ def save_posts_as_markdown(base_url, output_dir="blog_posts", max_posts=None,
                           max_scrolls=None, headless=False):
     """Main function to scrape and save posts"""
     
-    test_mode = max_posts is not None and max_posts <= 10
+    test_mode = max_posts is not None
     target_domain = normalize_domain(get_domain_from_url(base_url))
     
     if test_mode:
@@ -473,13 +512,18 @@ def save_posts_as_markdown(base_url, output_dir="blog_posts", max_posts=None,
         os.makedirs(output_dir)
         print(f"📁 Created output directory: {output_dir}")
     
+    # MINIMAL ADDITION: Check existing files
+    existing_urls = get_existing_urls(output_dir)
+    if existing_urls:
+        print(f"♻️  Found {len(existing_urls)} existing posts to skip")
+    
     driver = setup_driver(headless)
     
     try:
-        # Step 1: Load posts
+        # Step 1: Load posts (UNCHANGED)
         total_posts = scroll_to_load_all_posts(driver, base_url, test_mode, max_scrolls)
         
-        # Step 2: Extract links with ULTRA STRICT filtering
+        # Step 2: Extract links with ULTRA STRICT filtering (UNCHANGED)
         post_links = extract_post_links_strict(driver, base_url, max_posts)
         
         if not post_links:
@@ -490,7 +534,14 @@ def save_posts_as_markdown(base_url, output_dir="blog_posts", max_posts=None,
             print("   - All links are external (which is unusual)")
             return
         
-        # Step 3: Process each post with final validation
+        # MINIMAL ADDITION: Filter out existing URLs
+        post_links = filter_new_urls(post_links, existing_urls)
+        
+        if not post_links:
+            print(f"♻️  All posts already exist - nothing to do!")
+            return
+        
+        # Step 3: Process each post with final validation (UNCHANGED)
         successful_saves = 0
         
         for i, post_url in enumerate(post_links, 1):
